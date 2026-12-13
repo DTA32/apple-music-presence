@@ -13,6 +13,8 @@ make run        # build + relaunch the app
 make logs       # /usr/bin/log stream for subsystem dev.dta32.applemusicpresence
 make footprint  # memory as Activity Monitor shows it (use this, not ps RSS)
 make test-live  # opt-in tests against the running Discord app
+# music-diary live test, local/test server only (never prod):
+#   cd Packages/AMPKit && AMP_LIVE_MUSIC_DIARY=http://localhost:18093 AMP_LIVE_MUSIC_DIARY_TOKEN=… swift test --filter LiveMusicDiary
 ```
 
 - `SDKROOT=macosx` is exported by the Makefile. This Mac has a stale Command Line Tools SDK that otherwise wins `xcrun`'s default lookup. Use it for ad-hoc `swift`/`xcodebuild` calls too.
@@ -23,7 +25,7 @@ make test-live  # opt-in tests against the running Discord app
 - `Packages/AMPKit` holds all logic that can be tested without AppKit. Put new logic here, with Swift Testing tests (`import Testing`, `#expect`).
   - `AMPCore`: models, `PlaybackEngine` (snapshots → events), `ScrobbleTracker` (threshold rules), settings + `SettingsCodec` (merge-over-defaults decoding), templates, ignore rules, `MusicScriptParser`.
   - `DiscordRPC`: IPC frames, POSIX Unix socket with its own reader thread, `DiscordIPCClient` actor, `SendThrottle`. No dependency on AMPCore, on purpose.
-  - `LastFM`: signing, client (desktop auth, nowPlaying, scrobble), `ScrobbleQueue`/`ScrobbleHistory`/`ScrobbleSubmitter` actors.
+  - `LastFM`: scrobble destinations. `ScrobbleSink` protocol with `LastFMSink` (signing, desktop auth, nowPlaying, scrobble) and `MusicDiaryClient` (dta32-site-backend `/v3/music/*`, bearer WRITE_TOKEN, `{data, message}` bodies); `ScrobbleQueue`/`ScrobbleHistory`/`ScrobbleSubmitter` actors. The submitter drains one queue to whichever sink is configured (`ScrobbleSettings.destination`, exactly one at a time).
   - `Artwork`: iTunes Search lookup + strict matching + disk cache.
   - `AMPPresence`: `PresenceBuilder` (state + settings → `Activity` / clear / show-until).
 - `AppleMusicPresence/` is the app target: `AppModel` (the single coordinator), `Music/` (NSAppleScript + notifications), `Support/` (Keychain, hotkeys, config), `UI/`.
@@ -43,4 +45,5 @@ make test-live  # opt-in tests against the running Discord app
 - Settings changes must stay backward compatible: new fields get defaults. `SettingsCodec` merges stored JSON over defaults. Optionals that users can clear must encode explicit `null` (see `HotkeySettings.encode`).
 - Zero third-party dependencies is a deliberate choice. Ask before adding one.
 - Secrets: `Config/Secrets.xcconfig` (gitignored) → Info.plist (`AMPDiscordClientID`, `AMPLastFMAPIKey`, `AMPLastFMSharedSecret`) → `AppConfig`.
+- The music-diary token lives in the Keychain (account `music-diary-token`), never in settings JSON. Settings only hold the destination and server URL.
 - Radit runs portal/account setup steps (Discord developer portal, Last.fm API account, Apple ID signing) himself. Document them, don't attempt them.

@@ -3,7 +3,7 @@
 A native macOS menu bar app that watches **Apple Music** and:
 
 - shows what you're playing as **Discord Rich Presence** ("Listening to Apple Music", with cover art, progress bar and buttons), and
-- **scrobbles to Last.fm**, with your own rules for when a play counts.
+- **scrobbles to Last.fm**, either directly or through your own [music-diary](../dta32-site-backend) server (dta32-site-backend), with your own rules for when a play counts.
 
 It replaces two apps: the official Last.fm Scrobbler (Intel-only, runs under Rosetta, ~900 MB after a few weeks) and Music Presence (~100 MB + a helper process). This app idles at about **18 MB**.
 
@@ -84,13 +84,13 @@ Or open `AppleMusicPresence.xcodeproj` in Xcode and press ⌘R.
 
 On first launch macOS asks **"Apple Music Presence wants to control Music"**. Click **Allow**. If you clicked Don't Allow, use the menu's *Open Automation Settings* button, or reset it with `tccutil reset AppleEvents dev.dta32.applemusicpresence`.
 
-Then open **Settings… → Last.fm → Connect Last.fm…**, click **Yes, allow access** in the browser, and you're done. Discord connects by itself whenever Discord is running.
+Then open **Settings… → Scrobbling**, keep **Scrobble to: Last.fm (direct)**, click **Connect Last.fm…**, click **Yes, allow access** in the browser, and you're done. Discord connects by itself whenever Discord is running.
 
 To start at login: **Settings → General → Launch at login** (works best from `/Applications`, i.e. after `make install`).
 
 ### Switching from the old apps
 
-1. Keep **Scrobble to Last.fm** off in this app while the official Last.fm app is still running, otherwise you get double scrobbles.
+1. Keep **Scrobbling on** off in this app while the official Last.fm app is still running, otherwise you get double scrobbles.
 2. Let the official app flush its queue (its menu shows pending scrobbles), quit it, uninstall it.
 3. Quit Music Presence (and remove it from Login Items).
 4. Turn scrobbling on here.
@@ -102,8 +102,8 @@ To start at login: **Settings → General → Launch at login** (works best from
 | Area | Settings |
 |---|---|
 | **Discord** | on/off · activity type (Listening/Playing) · what the member list shows (app name / artist / title) · text templates for both lines and the cover tooltip (`{title} {artist} {album} {albumArtist} {year} {genre} {trackNumber} {composer}`) · album art · progress bar · clickable title/artist/cover · two buttons (Apple Music / Last.fm / none) · **when paused**: clear immediately, clear after a delay, or keep showing "Paused" · live preview |
-| **Last.fm** | on/off · Now Playing · **threshold %** (1–100) · optional **time cap** ("or after N minutes, whichever first") · **minimum track length** · **submit timing**: as soon as the threshold is reached, or when the track ends/is skipped · repeats · album artist · queue status |
-| **Filters** | ignore by artist/album/title/genre (contains / is / regex), for Discord, Last.fm or both |
+| **Scrobbling** | **Scrobble to**: Last.fm (direct) or music-diary (server URL + token, Test connection) · on/off · Now Playing · **threshold %** (1–100) · optional **time cap** ("or after N minutes, whichever first") · **minimum track length** · **submit timing**: as soon as the threshold is reached, or when the track ends/is skipped · repeats · album artist · queue status |
+| **Filters** | ignore by artist/album/title/genre (contains / is / regex), for Discord, scrobbling or both |
 | **General** | launch at login · global shortcuts: **⌃⌥⌘S** pause/resume scrobbling, **⌃⌥⌘D** pause/resume Discord presence (rebindable) · optional notification on toggle |
 | **Advanced** | Discord client ID override · export/import settings as JSON · data folder |
 
@@ -112,6 +112,22 @@ The defaults match Last.fm's official rule: tracks longer than 30 s, scrobbled a
 The menu also offers **Pause → for 1 hour / until tomorrow / until I resume** for each service. The menu bar icon changes while something is paused: `pause.circle` = scrobbling paused, `eye.slash` = presence paused, filled = both.
 
 ---
+
+## Scrobbling to music-diary
+
+music-diary is the scrobble service in `~/code/dta32-site-backend` (`https://api.dta32.my.id`). It keeps the full listening history, shows now playing on dta32.my.id, and forwards every play to Last.fm with its own session.
+
+1. **Settings… → Scrobbling → Scrobble to: music-diary.**
+2. Server: `https://api.dta32.my.id` (the default) → **Save**.
+3. Token: the server's `WRITE_TOKEN` from its k8s secret → **Save**. It's stored in the login Keychain.
+4. **Test connection** should say *Connected*. It calls `GET /v3/music/token-check`, which writes nothing.
+
+Only one destination is active at a time. music-diary already forwards to Last.fm, so sending to both would scrobble every play twice. Switching destinations sends anything still queued to the new one.
+
+Differences from Last.fm-direct mode:
+- Pausing or stopping clears now playing on the server (`DELETE /v3/music/now-playing`), and resuming sends it again with the current position.
+- A 401 means the token was rejected: the queue is kept and the menu says to update the token.
+- In Last.fm-direct mode, music-diary never sees your plays, so the site's now playing stays empty. Gaps can be filled later from a Last.fm export.
 
 ## How it works
 
@@ -125,7 +141,7 @@ Music.app ──"com.apple.Music.playerInfo" notification──┐
                      ▼                                                             ▼
    PresenceBuilder + ArtworkResolver (iTunes Search API)              ScrobbleTracker (listened time, thresholds)
                      ▼                                                             ▼
-   DiscordIPCClient → $TMPDIR/discord-ipc-0 (Discord desktop)        ScrobbleSubmitter → queue.json → Last.fm API
+   DiscordIPCClient → $TMPDIR/discord-ipc-0 (Discord desktop)        ScrobbleSubmitter → queue.json → Last.fm API or music-diary
 ```
 
 - **Why not MediaRemote?** Since macOS 15.4 it's blocked for third-party apps. Music Presence works around it with a `perl` helper process. We only need Apple Music, which announces its own changes.
@@ -150,7 +166,7 @@ Assets/app-icon-source.png app icon artwork → `swift scripts/make-app-icon.swi
 docs/PLAN.md               the original implementation plan
 ```
 
-Data lives in `~/Library/Application Support/AppleMusicPresence/` (queue, recent history, artwork cache). Settings are in `UserDefaults` (`dev.dta32.applemusicpresence`). The Last.fm session key is in the login Keychain.
+Data lives in `~/Library/Application Support/AppleMusicPresence/` (queue, recent history, artwork cache). Settings are in `UserDefaults` (`dev.dta32.applemusicpresence`). The Last.fm session key and the music-diary token are in the login Keychain.
 
 ---
 

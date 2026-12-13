@@ -155,8 +155,9 @@ let sampleTrack = Track(persistentID: "A", title: "Song & Dance", artist: "Artí
         ])
         let queue = ScrobbleQueue(fileURL: dir.appendingPathComponent("queue.json"))
         let history = ScrobbleHistory(fileURL: dir.appendingPathComponent("history.json"))
-        let submitter = ScrobbleSubmitter(client: LastFMClient(credentials: credentials, transport: transport), queue: queue, history: history)
-        await submitter.configure(sessionKey: "sk", sendAlbumArtist: true)
+        let submitter = ScrobbleSubmitter(queue: queue, history: history)
+        let sink = LastFMSink(client: LastFMClient(credentials: credentials, transport: transport), sessionKey: "sk", sendAlbumArtist: true)
+        await submitter.configure(sink: sink, id: "lastfm")
 
         let scrobble = Scrobble(track: sampleTrack, timestamp: Date())
         await submitter.enqueue(scrobble)
@@ -172,12 +173,9 @@ let sampleTrack = Track(persistentID: "A", title: "Song & Dance", artist: "Artí
         let dir = tempDir()
         let transport = FakeTransport([.success((403, #"{"error":9,"message":"Invalid session key"}"#))])
         let queue = ScrobbleQueue(fileURL: dir.appendingPathComponent("queue.json"))
-        let submitter = ScrobbleSubmitter(
-            client: LastFMClient(credentials: credentials, transport: transport),
-            queue: queue,
-            history: ScrobbleHistory(fileURL: dir.appendingPathComponent("history.json"))
-        )
-        await submitter.configure(sessionKey: "sk", sendAlbumArtist: true)
+        let submitter = ScrobbleSubmitter(queue: queue, history: ScrobbleHistory(fileURL: dir.appendingPathComponent("history.json")))
+        let sink = LastFMSink(client: LastFMClient(credentials: credentials, transport: transport), sessionKey: "sk", sendAlbumArtist: true)
+        await submitter.configure(sink: sink, id: "lastfm")
         await submitter.enqueue(Scrobble(track: sampleTrack, timestamp: Date()))
         #expect(await queue.count == 1)
         #expect(transport.requests.count == 1) // no retry loop against a dead session

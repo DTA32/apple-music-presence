@@ -2,14 +2,16 @@ import AMPCore
 import Foundation
 import os
 
-/// Drains the `ScrobbleQueue` to Last.fm with retry/backoff, and records outcomes in the history.
+/// Drains the `ScrobbleQueue` to the active `ScrobbleSink` (Last.fm or music-diary) with retry/backoff,
+/// and records outcomes in the history. The queue is shared: switching destination sends whatever
+/// is still queued to the new one.
 public actor ScrobbleSubmitter {
     public enum Status: Sendable, Equatable {
         case idle
         case sending
         /// Waiting to retry after a temporary failure.
         case retrying(at: Date, reason: String)
-        /// Session revoked (error 9). Queue is kept until the user reconnects.
+        /// Credentials rejected (Last.fm error 9, music-diary 401). Queue is kept until the user reconnects.
         case needsReconnect
         case notConnected
     }
@@ -32,13 +34,12 @@ public actor ScrobbleSubmitter {
     public nonisolated let updates: AsyncStream<Snapshot>
     private let continuation: AsyncStream<Snapshot>.Continuation
 
-    private let client: LastFMClient
     private let queue: ScrobbleQueue
     private let history: ScrobbleHistory
-    private let log = Logger(subsystem: AMPLog.subsystem, category: "lastfm")
+    private let log = Logger(subsystem: AMPLog.subsystem, category: "scrobble")
 
-    private var sessionKey: String?
-    private var sendAlbumArtist = true
+    private var sink: (any ScrobbleSink)?
+    private var sinkID: String?
     private var status: Status = .notConnected
     private var lastIgnored: String?
     private var isFlushing = false
@@ -48,23 +49,25 @@ public actor ScrobbleSubmitter {
     static let minBackoff: TimeInterval = 30
     static let maxBackoff: TimeInterval = 30 * 60
 
-    public init(client: LastFMClient, queue: ScrobbleQueue, history: ScrobbleHistory) {
-        self.client = client
+    public init(queue: ScrobbleQueue, history: ScrobbleHistory) {
         self.queue = queue
         self.history = history
         (updates, continuation) = AsyncStream.makeStream(of: Snapshot.self, bufferingPolicy: .bufferingNewest(1))
     }
 
-    public func configure(sessionKey: String?, sendAlbumArtist: Bool) async {
-        let changed = sessionKey != self.sessionKey
-        self.sessionKey = sessionKey
-        self.sendAlbumArtist = sendAlbumArtist
-        if changed {
-            status = sessionKey == nil ? .notConnected : .idle
-            backoff = Self.minBackoff
-            await publish()
-            if sessionKey != nil { await flush() }
-        }
+    /// `id` identifies the sink's configuration (destination + credentials + options); a new id
+    /// resets the status and flushes the queue to the new sink. `nil` sink = not connected.
+    public func configure(sink: (any ScrobbleSink)?, id: String?) async {
+        let newID = sink == nil ? nil : id
+        guard newID != sinkID else { return }
+        self.sink = sink
+        sinkID = newID
+        retryTask?.cancel()
+        retryTask = nil
+        status = sink == nil ? .notConnected : .idle
+        backoff = Self.minBackoff
+        await publish()
+        if sink != nil { await flush() }
     }
 
     public func enqueue(_ scrobble: Scrobble) async {
@@ -79,20 +82,30 @@ public actor ScrobbleSubmitter {
     }
 
     /// Fire-and-forget; Last.fm says failed Now Playing requests must not be retried.
-    public func nowPlaying(_ track: Track) async {
-        guard let sessionKey else { return }
+    public func nowPlaying(_ track: Track, position: TimeInterval?) async {
+        guard let sink else { return }
         do {
-            try await client.updateNowPlaying(track, sessionKey: sessionKey, sendAlbumArtist: sendAlbumArtist)
-        } catch let error as LastFMError where error.isInvalidSession {
+            try await sink.nowPlaying(track, position: position)
+        } catch let error as any ScrobbleSinkError where error.isInvalidSession {
             await sessionRevoked()
         } catch {
             log.info("Now Playing failed (not retried): \(String(describing: error), privacy: .public)")
         }
     }
 
+    /// Playback paused or stopped. Fire-and-forget, like Now Playing.
+    public func clearNowPlaying() async {
+        guard let sink else { return }
+        do {
+            try await sink.clearNowPlaying()
+        } catch {
+            log.info("Clearing Now Playing failed (not retried): \(String(describing: error), privacy: .public)")
+        }
+    }
+
     /// Sends everything queued, in batches of 50. Safe to call any time (e.g. network came back).
     public func flush() async {
-        guard !isFlushing, let sessionKey else { return }
+        guard !isFlushing, let sink else { return }
         if case .needsReconnect = status { return }
         isFlushing = true
         defer { isFlushing = false }
@@ -105,7 +118,7 @@ public actor ScrobbleSubmitter {
             status = .sending
             await publish()
             do {
-                let outcomes = try await client.scrobble(batch, sessionKey: sessionKey, sendAlbumArtist: sendAlbumArtist)
+                let outcomes = try await sink.scrobble(batch)
                 for (scrobble, outcome) in zip(batch, outcomes) {
                     if outcome.isAccepted {
                         await history.record(scrobble, status: .sent)
@@ -117,10 +130,10 @@ public actor ScrobbleSubmitter {
                 }
                 try? await queue.remove(ids: Set(batch.map(\.id)))
                 backoff = Self.minBackoff
-            } catch let error as LastFMError where error.isInvalidSession {
+            } catch let error as any ScrobbleSinkError where error.isInvalidSession {
                 await sessionRevoked()
                 return
-            } catch let error as LastFMError where error.isRetryable {
+            } catch let error as any ScrobbleSinkError where error.isRetryable {
                 scheduleRetry(reason: error.description)
                 await publish()
                 return

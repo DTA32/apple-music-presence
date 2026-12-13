@@ -56,7 +56,18 @@ public enum SubmitTiming: String, Codable, Sendable, CaseIterable {
     case atTrackEnd
 }
 
+/// Where scrobbles go. Exactly one at a time: music-diary forwards to Last.fm itself, so sending to
+/// both would scrobble every play twice.
+public enum ScrobbleDestination: String, Codable, Sendable, CaseIterable {
+    case lastFM
+    /// dta32-site-backend's music diary, which keeps the history and forwards to Last.fm.
+    case musicDiary
+}
+
 public struct ScrobbleSettings: Codable, Sendable, Equatable {
+    public var destination: ScrobbleDestination = .lastFM
+    /// Base URL of the music-diary server. Its token lives in the Keychain, not here.
+    public var musicDiaryURL = "https://api.dta32.my.id"
     public var enabled = true
     public var sendNowPlaying = true
     /// 1...100

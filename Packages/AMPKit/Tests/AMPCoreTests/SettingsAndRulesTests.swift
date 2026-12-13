@@ -87,3 +87,22 @@ import Testing
         #expect(!KeyCombo(keyCode: 1, carbonModifiers: KeyCombo.option | KeyCombo.shift, display: "⌥⇧S").isAllowedBySystem)
     }
 }
+
+@Suite struct ScrobbleDestinationSettingsTests {
+    @Test func settingsSavedBeforeDestinationsDefaultToLastFM() throws {
+        let old = #"{"version":1,"scrobbling":{"enabled":true,"thresholdPercent":60}}"#
+        let settings = try SettingsCodec.decode(Data(old.utf8))
+        #expect(settings.scrobbling.destination == .lastFM)
+        #expect(settings.scrobbling.musicDiaryURL == "https://api.dta32.my.id")
+        #expect(settings.scrobbling.thresholdPercent == 60)
+    }
+
+    @Test func destinationRoundTrips() throws {
+        var settings = AppSettings()
+        settings.scrobbling.destination = .musicDiary
+        settings.scrobbling.musicDiaryURL = "http://localhost:18093"
+        let decoded = try SettingsCodec.decode(SettingsCodec.encode(settings))
+        #expect(decoded.scrobbling.destination == .musicDiary)
+        #expect(decoded.scrobbling.musicDiaryURL == "http://localhost:18093")
+    }
+}

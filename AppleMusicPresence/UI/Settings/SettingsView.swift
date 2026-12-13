@@ -9,7 +9,7 @@ struct SettingsView: View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettingsView(model: model) }
             Tab("Discord", systemImage: "person.wave.2") { DiscordSettingsView(model: model) }
-            Tab("Last.fm", systemImage: "music.note.list") { LastFMSettingsView(model: model) }
+            Tab("Scrobbling", systemImage: "music.note.list") { LastFMSettingsView(model: model) }
             Tab("Filters", systemImage: "line.3.horizontal.decrease.circle") { FiltersSettingsView(model: model) }
             Tab("Advanced", systemImage: "wrench.and.screwdriver") { AdvancedSettingsView(model: model) }
         }

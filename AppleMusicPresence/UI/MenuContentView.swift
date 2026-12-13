@@ -45,9 +45,9 @@ struct MenuContentView: View {
                 onPause: { model.setPresencePause($0) }
             )
             ServiceRow(
-                title: "Last.fm",
-                status: lastFMStatusText,
-                tint: lastFMTint,
+                title: model.scrobbleDestinationName,
+                status: scrobbleStatusText,
+                tint: scrobbleTint,
                 pause: model.scrobblePause,
                 onPause: { model.setScrobblePause($0) }
             )
@@ -104,22 +104,32 @@ struct MenuContentView: View {
         }
     }
 
-    private var lastFMStatusText: String {
-        guard model.lastFMConfigured else { return "No Last.fm API key configured" }
-        guard let session = model.lastFMSession else { return "Not connected" }
-        if !model.settings.scrobbling.enabled { return "\(session.username) · scrobbling off" }
-        let queued = model.scrobbleStatus.queued
-        let suffix = queued > 0 ? " · \(queued) queued" : ""
-        return switch model.scrobbleStatus.status {
-        case .needsReconnect: "Session expired, reconnect in Settings"
-        case .retrying(let at, _): "\(session.username)\(suffix) · retry \(at.formatted(.relative(presentation: .named)))"
-        case .sending: "\(session.username) · sending…"
-        default: session.username + suffix
+    /// Who scrobbles land as: the Last.fm username, or the music-diary server's host.
+    private var scrobbleAccount: String? {
+        switch model.settings.scrobbling.destination {
+        case .lastFM: model.lastFMSession?.username
+        case .musicDiary: model.isScrobbleDestinationReady ? model.musicDiaryBaseURL?.host() : nil
         }
     }
 
-    private var lastFMTint: Color {
-        guard model.lastFMConfigured, model.lastFMSession != nil else { return .red }
+    private var scrobbleStatusText: String {
+        if model.settings.scrobbling.destination == .lastFM, !model.lastFMConfigured { return "No Last.fm API key configured" }
+        guard let account = scrobbleAccount else { return "Not connected" }
+        if !model.settings.scrobbling.enabled { return "\(account) · scrobbling off" }
+        let queued = model.scrobbleStatus.queued
+        let suffix = queued > 0 ? " · \(queued) queued" : ""
+        return switch model.scrobbleStatus.status {
+        case .needsReconnect: model.settings.scrobbling.destination == .lastFM
+            ? "Session expired, reconnect in Settings"
+            : "Token rejected, update it in Settings"
+        case .retrying(let at, _): "\(account)\(suffix) · retry \(at.formatted(.relative(presentation: .named)))"
+        case .sending: "\(account) · sending…"
+        default: account + suffix
+        }
+    }
+
+    private var scrobbleTint: Color {
+        guard scrobbleAccount != nil else { return .red }
         return switch model.scrobbleStatus.status {
         case .needsReconnect: .red
         case .retrying: .orange
@@ -166,7 +176,7 @@ private struct NowPlayingCard: View {
 
     private var statusLine: String {
         var parts = [model.playerState == .playing ? "Playing" : "Paused"]
-        if let progress = model.scrobbleProgress, model.lastFMSession != nil, model.settings.scrobbling.enabled {
+        if let progress = model.scrobbleProgress, model.isScrobbleDestinationReady, model.settings.scrobbling.enabled {
             parts.append(progress.listened >= progress.threshold
                 ? "scrobble threshold reached"
                 : "scrobbles in \((progress.threshold - progress.listened).clockString)")
@@ -283,7 +293,7 @@ private struct RecentScrobblesList: View {
         switch status {
         case .queued: "Queued"
         case .sent: "Scrobbled"
-        case .ignored(let reason): "Ignored by Last.fm: \(reason)"
+        case .ignored(let reason): "Ignored: \(reason)"
         case .failed(let reason): "Failed: \(reason)"
         }
     }

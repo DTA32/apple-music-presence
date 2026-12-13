@@ -1,20 +1,44 @@
 import AMPCore
+import LastFM
 import SwiftUI
 
+/// The "Scrobbling" tab: where plays go (Last.fm directly or music-diary), the account for that
+/// destination, and the rules for when a play counts.
 struct LastFMSettingsView: View {
     @Bindable var model: AppModel
+    @State private var diaryURL = ""
+    @State private var diaryToken = ""
 
     private var scrobbling: Binding<ScrobbleSettings> { $model.settings.scrobbling }
     private var rules: ScrobbleSettings { model.settings.scrobbling }
 
     var body: some View {
         Form {
-            Section("Account") {
-                account
+            Section {
+                Picker("Scrobble to", selection: scrobbling.destination) {
+                    Text("Last.fm (direct)").tag(ScrobbleDestination.lastFM)
+                    Text("music-diary").tag(ScrobbleDestination.musicDiary)
+                }
+                .pickerStyle(.radioGroup)
+            } footer: {
+                Text(rules.destination == .lastFM
+                     ? "Plays go straight to Last.fm. music-diary (and dta32.my.id's now playing) won't see them; they can be backfilled later from a Last.fm export."
+                     : "Plays go to your music-diary server, which keeps the history, shows now playing on dta32.my.id and forwards them to Last.fm. Only one destination is used at a time, so nothing is scrobbled twice.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            switch rules.destination {
+            case .lastFM:
+                Section("Last.fm account") {
+                    account
+                }
+            case .musicDiary:
+                musicDiary
             }
 
             Section {
-                Toggle("Scrobble to Last.fm", isOn: scrobbling.enabled)
+                Toggle("Scrobbling on", isOn: scrobbling.enabled)
                 Toggle("Show “Scrobbling now” on my profile", isOn: scrobbling.sendNowPlaying)
             }
 
@@ -66,6 +90,66 @@ struct LastFMSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder private var musicDiary: some View {
+        Section {
+            LabeledContent("Server") {
+                HStack {
+                    TextField("", text: $diaryURL, prompt: Text("https://api.dta32.my.id"))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { saveURL() }
+                    Button("Save", action: { saveURL() })
+                        .disabled(diaryURL == rules.musicDiaryURL)
+                }
+            }
+            if !diaryURL.isEmpty, MusicDiaryClient.normalizedBaseURL(diaryURL) == nil {
+                Text("Not a valid http(s) URL.").font(.caption).foregroundStyle(.red)
+            }
+            LabeledContent("Token") {
+                HStack {
+                    SecureField("", text: $diaryToken, prompt: Text(model.hasMusicDiaryToken ? "saved in Keychain" : "WRITE_TOKEN"))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { saveToken() }
+                    Button("Save", action: { saveToken() })
+                        .disabled(diaryToken.isEmpty)
+                    if model.hasMusicDiaryToken {
+                        Button("Remove", role: .destructive, action: { model.setMusicDiaryToken("") })
+                    }
+                }
+            }
+            HStack {
+                Button("Test connection", action: { model.testMusicDiaryConnection() })
+                    .disabled(model.musicDiaryTest == .testing)
+                switch model.musicDiaryTest {
+                case .idle: EmptyView()
+                case .testing: ProgressView().controlSize(.small)
+                case .ok: Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                case .failed(let message): Text(message).foregroundStyle(.red).lineLimit(2)
+                }
+            }
+            if model.scrobbleStatus.status == .needsReconnect {
+                Text("music-diary rejected the token. Save the current WRITE_TOKEN to resume.").foregroundStyle(.red)
+            }
+        } header: {
+            Text("music-diary server")
+        } footer: {
+            Text("The token is the server's WRITE_TOKEN (dta32-site-backend secret). It's kept in your login Keychain.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { diaryURL = rules.musicDiaryURL }
+    }
+
+    private func saveURL() {
+        guard let url = MusicDiaryClient.normalizedBaseURL(diaryURL) else { return }
+        diaryURL = url.absoluteString
+        model.settings.scrobbling.musicDiaryURL = url.absoluteString
+    }
+
+    private func saveToken() {
+        guard !diaryToken.isEmpty else { return }
+        model.setMusicDiaryToken(diaryToken)
+        diaryToken = ""
     }
 
     @ViewBuilder private var account: some View {

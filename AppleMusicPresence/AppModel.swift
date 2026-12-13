@@ -12,12 +12,19 @@ import os
 /// scrobbling, and exposes the state the menu and Settings window render.
 ///
 /// Data flow: MusicAppSource → PlaybackEngine → (PresenceBuilder → DiscordIPCClient)
-///                                            → (ScrobbleTracker → ScrobbleSubmitter → Last.fm)
+///                                            → (ScrobbleTracker → ScrobbleSubmitter → Last.fm or music-diary)
 @Observable
 final class AppModel {
     enum LastFMAuthState: Equatable {
         case idle
         case waitingForApproval
+        case failed(String)
+    }
+
+    enum ConnectionTest: Equatable {
+        case idle
+        case testing
+        case ok
         case failed(String)
     }
 
@@ -46,6 +53,9 @@ final class AppModel {
     private(set) var discordStatus: DiscordIPCClient.Status = .stopped
     private(set) var lastFMSession: LastFMSession?
     private(set) var lastFMAuth: LastFMAuthState = .idle
+    /// A music-diary token is stored in the Keychain (the token itself is never kept in memory here).
+    private(set) var hasMusicDiaryToken = false
+    private(set) var musicDiaryTest: ConnectionTest = .idle
     private(set) var scrobbleStatus = ScrobbleSubmitter.Snapshot(status: .notConnected, queued: 0, history: [], lastIgnored: nil)
     private(set) var scrobblePause: PauseState = .active
     private(set) var presencePause: PauseState = .active
@@ -72,7 +82,8 @@ final class AppModel {
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let log = Logger.app
     @ObservationIgnored private var activityPipe: OrderedPipe<Activity?>!
-    @ObservationIgnored private var scrobblePipe: OrderedPipe<ScrobbleAction>!
+    @ObservationIgnored private var scrobblePipe: OrderedPipe<ScrobbleCommand>!
+    @ObservationIgnored private var testTask: Task<Void, Never>?
 
     // Presence anchor: playhead position at a moment, captured on playback events only, so the
     // progress bar timestamps don't jitter with every 5 s poll.
@@ -90,6 +101,16 @@ final class AppModel {
     private static let scrobblePauseKey = "pause.scrobbling"
     private static let presencePauseKey = "pause.presence"
     private static let sessionAccount = "lastfm-session"
+    private static let musicDiaryTokenAccount = "music-diary-token"
+
+    /// Everything the submitter does, through one ordered pipe so a destination switch can't
+    /// overtake a Now Playing or scrobble that was sent before it.
+    private enum ScrobbleCommand: Sendable {
+        case configure(sink: (any ScrobbleSink)?, id: String?)
+        case nowPlaying(Track, position: TimeInterval?)
+        case clearNowPlaying
+        case scrobble(Scrobble)
+    }
 
     init() {
         settings = Self.loadSettings()
@@ -100,11 +121,11 @@ final class AppModel {
         artworkResolver = ArtworkResolver(cacheURL: dir.appending(path: "artwork-cache.json"))
         lastFM = LastFMClient(credentials: AppConfig.lastFMCredentials)
         submitter = ScrobbleSubmitter(
-            client: lastFM,
             queue: ScrobbleQueue(fileURL: dir.appending(path: "queue.json")),
             history: ScrobbleHistory(fileURL: dir.appending(path: "history.json"))
         )
         lastFMSession = Self.loadSession()
+        hasMusicDiaryToken = Self.loadMusicDiaryToken() != nil
 
         start()
     }
@@ -113,9 +134,13 @@ final class AppModel {
         let discord = discord
         let submitter = submitter
         activityPipe = OrderedPipe { await discord.setActivity($0) }
-        scrobblePipe = OrderedPipe { action in
-            switch action {
-            case .nowPlaying(let track): await submitter.nowPlaying(track)
+        scrobblePipe = OrderedPipe { command in
+            switch command {
+            case let .configure(sink, id):
+                await submitter.configure(sink: sink, id: id)
+                await submitter.publishCurrent() // so the menu has queue + history even when nothing changed
+            case let .nowPlaying(track, position): await submitter.nowPlaying(track, position: position)
+            case .clearNowPlaying: await submitter.clearNowPlaying()
             case .scrobble(let scrobble): await submitter.enqueue(scrobble)
             }
         }
@@ -309,7 +334,7 @@ final class AppModel {
         return ScrobbleTracker.Context(
             settings: settings.scrobbling,
             // Not connected = nothing to scrobble to; don't build up a queue that may never be sent.
-            isPaused: scrobblePause.isPaused(at: Date()) || lastFMSession == nil,
+            isPaused: scrobblePause.isPaused(at: Date()) || !isScrobbleDestinationReady,
             isIgnored: { rules.ignores($0, for: .scrobbling) }
         )
     }
@@ -321,10 +346,15 @@ final class AppModel {
 
     private func perform(_ actions: [ScrobbleAction]) {
         for action in actions {
-            if case .scrobble(let scrobble) = action {
+            switch action {
+            case .nowPlaying(let track):
+                scrobblePipe.send(.nowPlaying(track, position: engine.expectedPosition(at: Date())))
+            case .clearNowPlaying:
+                scrobblePipe.send(.clearNowPlaying)
+            case .scrobble(let scrobble):
                 log.info("Scrobbling \(scrobble.track.artist, privacy: .public) – \(scrobble.track.title, privacy: .public)")
+                scrobblePipe.send(.scrobble(scrobble))
             }
-            scrobblePipe.send(action)
         }
     }
 
@@ -345,14 +375,48 @@ final class AppModel {
         tracker.progress(at: Date(), settings: settings.scrobbling)
     }
 
+    /// Points the submitter at the selected destination (D17 in dta32-site-backend's PLAN.md):
+    /// Last.fm directly, or music-diary, which forwards to Last.fm itself. Never both.
     private func configureSubmitter() {
-        let submitter = submitter
-        let key = lastFMSession?.key
-        let sendAlbumArtist = settings.scrobbling.sendAlbumArtist
-        Task {
-            await submitter.configure(sessionKey: key, sendAlbumArtist: sendAlbumArtist)
-            await submitter.publishCurrent() // so the menu has queue + history even when nothing changed
+        let sink: (any ScrobbleSink)?
+        let id: String?
+        switch settings.scrobbling.destination {
+        case .lastFM:
+            if let key = lastFMSession?.key {
+                let sendAlbumArtist = settings.scrobbling.sendAlbumArtist
+                sink = LastFMSink(client: lastFM, sessionKey: key, sendAlbumArtist: sendAlbumArtist)
+                id = "lastfm|\(key)|\(sendAlbumArtist)"
+            } else {
+                (sink, id) = (nil, nil)
+            }
+        case .musicDiary:
+            if let url = musicDiaryBaseURL, let token = Self.loadMusicDiaryToken() {
+                sink = MusicDiaryClient(baseURL: url, token: token)
+                id = "music-diary|\(url.absoluteString)|\(token.hashValue)"
+            } else {
+                (sink, id) = (nil, nil)
+            }
         }
+        scrobblePipe.send(.configure(sink: sink, id: id))
+    }
+
+    /// The selected destination has what it needs to receive scrobbles.
+    var isScrobbleDestinationReady: Bool {
+        switch settings.scrobbling.destination {
+        case .lastFM: lastFMSession != nil
+        case .musicDiary: hasMusicDiaryToken && musicDiaryBaseURL != nil
+        }
+    }
+
+    var scrobbleDestinationName: String {
+        switch settings.scrobbling.destination {
+        case .lastFM: "Last.fm"
+        case .musicDiary: "music-diary"
+        }
+    }
+
+    var musicDiaryBaseURL: URL? {
+        MusicDiaryClient.normalizedBaseURL(settings.scrobbling.musicDiaryURL)
     }
 
     func flushScrobbles() {
@@ -428,6 +492,49 @@ final class AppModel {
         rescheduleThreshold()
     }
 
+    // MARK: - music-diary
+
+    /// Stores (or, when empty, removes) the music-diary WRITE_TOKEN in the Keychain.
+    func setMusicDiaryToken(_ raw: String) {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if token.isEmpty {
+            Keychain.delete(account: Self.musicDiaryTokenAccount)
+        } else {
+            do {
+                try Keychain.save(Data(token.utf8), account: Self.musicDiaryTokenAccount)
+            } catch {
+                log.error("Saving music-diary token to Keychain failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        hasMusicDiaryToken = Self.loadMusicDiaryToken() != nil
+        musicDiaryTest = .idle
+        configureSubmitter()
+        rescheduleThreshold()
+    }
+
+    /// Checks the server URL and token (`GET /v3/music/token-check`) without writing anything.
+    func testMusicDiaryConnection() {
+        testTask?.cancel()
+        guard let url = musicDiaryBaseURL else {
+            musicDiaryTest = .failed("Enter a server URL such as https://api.dta32.my.id")
+            return
+        }
+        guard let token = Self.loadMusicDiaryToken() else {
+            musicDiaryTest = .failed("Save the server's WRITE_TOKEN first")
+            return
+        }
+        musicDiaryTest = .testing
+        testTask = Task { [weak self] in
+            do {
+                try await MusicDiaryClient(baseURL: url, token: token).checkToken()
+                self?.musicDiaryTest = .ok
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.musicDiaryTest = .failed(String(describing: error))
+            }
+        }
+    }
+
     // MARK: - Pausing
 
     func setPresencePause(_ state: PauseState) {
@@ -492,7 +599,16 @@ final class AppModel {
             updatePresence()
         }
         if old.scrobbling != settings.scrobbling || old.ignoreRules != settings.ignoreRules {
-            if old.scrobbling.sendAlbumArtist != settings.scrobbling.sendAlbumArtist { configureSubmitter() }
+            let destinationChanged = old.scrobbling.destination != settings.scrobbling.destination
+                || old.scrobbling.musicDiaryURL != settings.scrobbling.musicDiaryURL
+            if destinationChanged {
+                // Take the song off the old destination's "now playing" before switching.
+                scrobblePipe.send(.clearNowPlaying)
+                musicDiaryTest = .idle
+            }
+            if destinationChanged || old.scrobbling.sendAlbumArtist != settings.scrobbling.sendAlbumArtist {
+                configureSubmitter()
+            }
             rescheduleThreshold()
         }
         if old.hotkeys != settings.hotkeys { registerHotkeys() }
@@ -547,6 +663,12 @@ final class AppModel {
 
     private static func savePause(_ state: PauseState, key: String) {
         UserDefaults.standard.set(try? JSONEncoder().encode(state), forKey: key)
+    }
+
+    private static func loadMusicDiaryToken() -> String? {
+        Keychain.load(account: musicDiaryTokenAccount)
+            .map { String(decoding: $0, as: UTF8.self) }
+            .flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private static func loadSession() -> LastFMSession? {

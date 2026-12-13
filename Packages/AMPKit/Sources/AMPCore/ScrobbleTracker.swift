@@ -15,6 +15,8 @@ public struct Scrobble: Codable, Sendable, Equatable, Identifiable {
 
 public enum ScrobbleAction: Sendable, Equatable {
     case nowPlaying(Track)
+    /// Playback paused or stopped after Now Playing was sent. Resuming sends Now Playing again.
+    case clearNowPlaying
     case scrobble(Scrobble)
 }
 
@@ -58,6 +60,8 @@ public struct ScrobbleTracker: Sendable {
         switch event {
         case let .started(track, _, playing, at):
             var actions = finish(at: at, context: context)
+            // A new track that starts paused replaces nothing: clear what the last one announced.
+            if !playing, session?.nowPlayingSent == true { actions.append(.clearNowPlaying) }
             let isRepeat = previousTrack.map { $0.persistentID == track.persistentID } ?? false
             session = Session(track: track, startedAt: at, playingSince: playing ? at : nil, isRepeat: isRepeat)
             previousTrack = track
@@ -72,13 +76,19 @@ public struct ScrobbleTracker: Sendable {
         case let .paused(_, at):
             accumulate(at: at)
             session?.playingSince = nil
-            return thresholdCheck(context: context)
+            var actions = thresholdCheck(context: context)
+            if session?.nowPlayingSent == true {
+                session?.nowPlayingSent = false
+                actions.append(.clearNowPlaying)
+            }
+            return actions
 
         case .seeked:
             return []
 
         case let .stopped(at):
-            let actions = finish(at: at, context: context)
+            var actions = finish(at: at, context: context)
+            if session?.nowPlayingSent == true { actions.append(.clearNowPlaying) }
             session = nil
             return actions
         }

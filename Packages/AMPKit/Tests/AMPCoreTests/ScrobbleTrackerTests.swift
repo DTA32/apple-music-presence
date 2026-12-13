@@ -55,7 +55,7 @@ private func scrobbles(_ actions: [ScrobbleAction]) -> [Scrobble] {
         #expect(result.count == 1)
         #expect(result.first?.timestamp == at(0))
         // Decided once: no duplicate at track end.
-        #expect(tracker.handle(.stopped(at: at(200)), context: ctx).isEmpty)
+        #expect(tracker.handle(.stopped(at: at(200)), context: ctx) == [.clearNowPlaying]) // already scrobbled; only Now Playing is cleared
     }
 
     @Test func pausedTimeDoesNotCount() {
@@ -97,7 +97,7 @@ private func scrobbles(_ actions: [ScrobbleAction]) -> [Scrobble] {
         // Scrobbling paused when the threshold is crossed.
         #expect(tracker.tick(at: at(100), context: context(paused: true)).isEmpty)
         // Resuming scrobbling later in the same play doesn't resurrect it.
-        #expect(tracker.handle(.stopped(at: at(200)), context: context()).isEmpty)
+        #expect(tracker.handle(.stopped(at: at(200)), context: context()) == [.clearNowPlaying]) // play dropped; only Now Playing is cleared
     }
 
     @Test func atTrackEndRespectsPauseAtEnd() {
@@ -105,7 +105,8 @@ private func scrobbles(_ actions: [ScrobbleAction]) -> [Scrobble] {
         let ctx = context { $0.submitTiming = .atTrackEnd }
         _ = tracker.handle(.started(track, position: 0, playing: true, at: at(0)), context: ctx)
         let paused = context({ $0.submitTiming = .atTrackEnd }, paused: true)
-        #expect(tracker.handle(.stopped(at: at(200)), context: paused).isEmpty)
+        // No scrobble; only the Now Playing sent at the start is cleared.
+        #expect(tracker.handle(.stopped(at: at(200)), context: paused) == [.clearNowPlaying])
     }
 
     @Test func pausedScrobblingSuppressesNowPlaying() {
@@ -118,8 +119,32 @@ private func scrobbles(_ actions: [ScrobbleAction]) -> [Scrobble] {
         let ctx = context()
         #expect(tracker.handle(.started(track, position: 0, playing: false, at: at(0)), context: ctx).isEmpty)
         #expect(tracker.handle(.resumed(position: 0, at: at(5)), context: ctx) == [.nowPlaying(track)])
-        #expect(tracker.handle(.paused(position: 1, at: at(6)), context: ctx).isEmpty)
-        #expect(tracker.handle(.resumed(position: 1, at: at(7)), context: ctx).isEmpty)
+    }
+
+    @Test func pauseClearsNowPlayingAndResumeSendsItAgain() {
+        var tracker = ScrobbleTracker()
+        let ctx = context()
+        #expect(tracker.handle(.started(track, position: 0, playing: true, at: at(0)), context: ctx) == [.nowPlaying(track)])
+        #expect(tracker.handle(.paused(position: 10, at: at(10)), context: ctx) == [.clearNowPlaying])
+        #expect(tracker.handle(.paused(position: 10, at: at(11)), context: ctx).isEmpty) // nothing left to clear
+        #expect(tracker.handle(.resumed(position: 10, at: at(20)), context: ctx) == [.nowPlaying(track)])
+        #expect(tracker.handle(.stopped(at: at(30)), context: ctx) == [.clearNowPlaying])
+    }
+
+    @Test func nothingToClearWhenNowPlayingWasNeverSent() {
+        var tracker = ScrobbleTracker()
+        let off = context { $0.sendNowPlaying = false }
+        #expect(tracker.handle(.started(track, position: 0, playing: true, at: at(0)), context: off).isEmpty)
+        #expect(tracker.handle(.paused(position: 5, at: at(5)), context: off).isEmpty)
+        #expect(tracker.handle(.stopped(at: at(6)), context: off).isEmpty)
+    }
+
+    @Test func newTrackStartingPausedClearsThePreviousNowPlaying() {
+        var tracker = ScrobbleTracker()
+        let ctx = context()
+        let next = Track(persistentID: "NEXT", title: "Next", artist: track.artist, duration: 200)
+        _ = tracker.handle(.started(track, position: 0, playing: true, at: at(0)), context: ctx)
+        #expect(tracker.handle(.started(next, position: 0, playing: false, at: at(10)), context: ctx) == [.clearNowPlaying])
     }
 
     @Test func shortTracksIgnoredTracksAndStreamsNeverScrobble() {

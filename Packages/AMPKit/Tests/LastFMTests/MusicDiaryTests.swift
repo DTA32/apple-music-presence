@@ -25,7 +25,7 @@ import Testing
 
         let request = transport.requests[0]
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://api.example.test/v3/music/scrobbles")
+        #expect(request.url?.absoluteString == "https://api.example.test/music/scrobbles")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
         let items = json(request)["scrobbles"] as? [[String: Any]] ?? []
         #expect(items.count == 2)
@@ -62,7 +62,7 @@ import Testing
         try await client.clearNowPlaying()
 
         let body = json(transport.requests[0])
-        #expect(transport.requests[0].url?.path() == "/v3/music/now-playing")
+        #expect(transport.requests[0].url?.path() == "/music/now-playing")
         #expect(body["artist"] as? String == "Artíst")
         let started = try Date(body["started_at"] as? String ?? "", strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true))
         #expect(abs(started.timeIntervalSince(before) + 60) < 2) // playhead 60 s in → started a minute ago

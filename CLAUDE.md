@@ -25,7 +25,7 @@ make test-live  # opt-in tests against the running Discord app
 - `Packages/AMPKit` holds all logic that can be tested without AppKit. Put new logic here, with Swift Testing tests (`import Testing`, `#expect`).
   - `AMPCore`: models, `PlaybackEngine` (snapshots → events), `ScrobbleTracker` (threshold rules), settings + `SettingsCodec` (merge-over-defaults decoding), templates, ignore rules, `MusicScriptParser`.
   - `DiscordRPC`: IPC frames, POSIX Unix socket with its own reader thread, `DiscordIPCClient` actor, `SendThrottle`. No dependency on AMPCore, on purpose.
-  - `LastFM`: scrobble destinations. `ScrobbleSink` protocol with `LastFMSink` (signing, desktop auth, nowPlaying, scrobble) and `MusicDiaryClient` (dta32-site-backend `/v3/music/*`, bearer WRITE_TOKEN, `{data, message}` bodies); `ScrobbleQueue`/`ScrobbleHistory`/`ScrobbleSubmitter` actors. The submitter drains one queue to whichever sink is configured (`ScrobbleSettings.destination`, exactly one at a time).
+  - `LastFM`: scrobble destinations. `ScrobbleSink` protocol with `LastFMSink` (signing, desktop auth, nowPlaying, scrobble) and `MusicDiaryClient` (dta32-site-backend-music `/music/*`, bearer WRITE_TOKEN, `{data, message}` bodies); `ScrobbleQueue`/`ScrobbleHistory`/`ScrobbleSubmitter` actors. The submitter drains one queue to whichever sink is configured (`ScrobbleSettings.destination`, exactly one at a time).
   - `Artwork`: iTunes Search lookup + strict matching + disk cache.
   - `AMPPresence`: `PresenceBuilder` (state + settings → `Activity` / clear / show-until).
 - `AppleMusicPresence/` is the app target: `AppModel` (the single coordinator), `Music/` (NSAppleScript + notifications), `Support/` (Keychain, hotkeys, config), `UI/`.

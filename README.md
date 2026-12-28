@@ -120,12 +120,12 @@ music-diary is the scrobble service in `~/code/dta32-site-backend` (`https://api
 1. **Settings… → Scrobbling → Scrobble to: music-diary.**
 2. Server: `https://api.dta32.my.id` (the default) → **Save**.
 3. Token: the server's `WRITE_TOKEN` from its k8s secret → **Save**. It's stored in the login Keychain.
-4. **Test connection** should say *Connected*. It calls `GET /v3/music/token-check`, which writes nothing.
+4. **Test connection** should say *Connected*. It calls `GET /music/token-check`, which writes nothing.
 
 Only one destination is active at a time. music-diary already forwards to Last.fm, so sending to both would scrobble every play twice. Switching destinations sends anything still queued to the new one.
 
 Differences from Last.fm-direct mode:
-- Pausing or stopping clears now playing on the server (`DELETE /v3/music/now-playing`), and resuming sends it again with the current position.
+- Pausing or stopping clears now playing on the server (`DELETE /music/now-playing`), and resuming sends it again with the current position.
 - A 401 means the token was rejected: the queue is kept and the menu says to update the token.
 - In Last.fm-direct mode, music-diary never sees your plays, so the site's now playing stays empty. Gaps can be filled later from a Last.fm export.
 

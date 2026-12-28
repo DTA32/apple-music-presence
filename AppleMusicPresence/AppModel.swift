@@ -512,7 +512,7 @@ final class AppModel {
         rescheduleThreshold()
     }
 
-    /// Checks the server URL and token (`GET /v3/music/token-check`) without writing anything.
+    /// Checks the server URL and token (`GET /music/token-check`) without writing anything.
     func testMusicDiaryConnection() {
         testTask?.cancel()
         guard let url = musicDiaryBaseURL else {

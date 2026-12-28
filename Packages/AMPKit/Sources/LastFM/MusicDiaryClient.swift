@@ -31,7 +31,7 @@ public enum MusicDiaryError: ScrobbleSinkError, Equatable {
     }
 }
 
-/// dta32-site-backend's music diary (`/v3/music/*`), authenticated with its static WRITE_TOKEN.
+/// dta32-site-backend-music (`/music/*`), authenticated with its static WRITE_TOKEN.
 /// Responses are `{"data": …, "message": …}`; success or failure is the HTTP status.
 public actor MusicDiaryClient: ScrobbleSink {
     public nonisolated let baseURL: URL
@@ -59,11 +59,11 @@ public actor MusicDiaryClient: ScrobbleSink {
     public func nowPlaying(_ track: Track, position: TimeInterval?) async throws {
         var body = Self.trackFields(track)
         body["started_at"] = Self.timestamp(Date().addingTimeInterval(-max(0, position ?? 0)))
-        _ = try await send("POST", "/v3/music/now-playing", body: body)
+        _ = try await send("POST", "/music/now-playing", body: body)
     }
 
     public func clearNowPlaying() async throws {
-        _ = try await send("DELETE", "/v3/music/now-playing", body: nil)
+        _ = try await send("DELETE", "/music/now-playing", body: nil)
     }
 
     public func scrobble(_ batch: [Scrobble]) async throws -> [ScrobbleOutcome] {
@@ -75,13 +75,13 @@ public actor MusicDiaryClient: ScrobbleSink {
             item["apple_id"] = scrobble.track.persistentID
             return item
         }
-        let data = try await send("POST", "/v3/music/scrobbles", body: ["scrobbles": items])
+        let data = try await send("POST", "/music/scrobbles", body: ["scrobbles": items])
         return try Self.parseOutcomes(data, batch: batch)
     }
 
     /// Checks the URL and token without writing anything.
     public func checkToken() async throws {
-        _ = try await send("GET", "/v3/music/token-check", body: nil)
+        _ = try await send("GET", "/music/token-check", body: nil)
     }
 
     // MARK: - Plumbing
